@@ -11,6 +11,8 @@ import {
   expectedRange,
   findCorners,
   lapVsHistory,
+  myTeamPace,
+  myTeamPractice,
   pbTrace,
   rankTeams,
   recentSessionsView,
@@ -197,6 +199,20 @@ export function historyTools(
       readOnly,
     ),
     tool(
+      'get_myteam_practice',
+      "Time Trial as practice for his My Team car (his own career team), which the game won't put in Time Trial. Gives the real 2023 car closest to it on pace (from his teammate's career quali and race laps against each team's AI cars), the % gap, his Time Trial PB in that car at this track and what it is worth in the My Team car, and his career best here. Use it when he asks which car to practise in, or for targets while he practises for the My Team car.",
+      { track: z.string().optional().describe('Track name, default the current track') },
+      async ({ track }) => {
+        const s = snapshot()
+        const id = trackIdFor(track, s)
+        if (id === null) return json({ error: 'unknown track' })
+        const me = s.cars.find((c) => c.isPlayer)
+        const tt = s.session?.sessionType === 'Time Trial'
+        return json(myTeamPractice(history, id, tt && me ? (TEAMS[me.teamId] ?? null) : null))
+      },
+      readOnly,
+    ),
+    tool(
       'get_driver_profile',
       "Your running notes on the driver's strengths, weaknesses, habits and progress, built from his sessions.",
       {},
@@ -236,6 +252,17 @@ export function attachHistory(
   let weekend: number | null = null
   let sessionBest = 0
   let corners: { trackId: number; atM: number[] } | null = null
+  const myTeamBrief = () => {
+    const p = myTeamPace(history)
+    if (!p) return null
+    const name = p.career?.name ?? 'his My Team car'
+    const me = state.snapshot().cars.find((c) => c.isPlayer)
+    const car = me ? TEAMS[me.teamId] : undefined
+    const c = p.closest
+    const inIt =
+      car === c.team ? ` He is in the ${c.team} now.` : car ? ` He is in the ${car}.` : ''
+    return `My Team practice: the closest Time Trial car to ${name} is the ${c.team} (${name} ${c.deltaPct >= 0 ? '+' : ''}${c.deltaPct}%, ${p.confidence} confidence).${inIt} If he says he is practising for ${name}, use get_myteam_practice for targets.`
+  }
   const timer = setInterval(() => {
     const s = state.snapshot().session
     if (!s || s.uid === briefedUid) return
@@ -248,6 +275,7 @@ export function attachHistory(
       const career = CAREER_GAME_MODES.has(s.gameMode)
       const brief = trackBrief(history, s.trackId)
       const season = career ? careerBrief(history, s.seasonLink) : null
+      const myTeam = s.sessionType === 'Time Trial' ? myTeamBrief() : null
       const filed = career ? careerOfSeason(history, s.seasonLink) : null
       const now = new Date()
       addContext(
@@ -256,6 +284,7 @@ export function attachHistory(
           `New session: ${s.track} ${s.sessionType} (${career ? `career${filed ? `, ${filed.name} season ${filed.season}` : ''}` : 'sim time'}).`,
           brief ?? `First time at ${s.track} as far as the history goes.`,
           season,
+          myTeam,
         ]
           .filter(Boolean)
           .join(' '),

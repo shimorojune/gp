@@ -29,6 +29,7 @@ export const IPC = {
   secretsClear: 'gp:secrets-clear',
   status: 'gp:status',
   careers: 'gp:careers',
+  myTeamPractice: 'gp:myteam-practice',
   careerAssign: 'gp:career-assign',
   careerRename: 'gp:career-rename',
   sessions: 'gp:sessions',
@@ -279,6 +280,8 @@ export interface GpBridge {
   status(): Promise<StatusInfo>
   /** Careers and the career seasons still waiting for "new career, or season N of X?". */
   careers(): Promise<CareersInfo>
+  /** The Time Trial car closest to his My Team car on pace, or null without My Team data. */
+  myTeamPractice(): Promise<MyTeamPracticeInfo | null>
   /** File a season under an existing career or a new one; returns the refreshed list. */
   assignSeason(
     seasonLink: number,
@@ -464,6 +467,19 @@ export interface SessionDetail extends SessionListItem {
   pbMs: number | null
   /** Setups used (session start first), as name -> value maps. */
   setups: { key: string; values: Record<string, number> }[]
+}
+
+/** Mirrors MyTeamPracticeCard in @gp/history. */
+export interface MyTeamPracticeInfo {
+  name: string
+  car: string
+  /** % his My Team car is slower (+) or quicker (-) than `car`. */
+  deltaPct: number
+  confidence: 'low' | 'medium' | 'good'
+  sessions: number
+  alternatives: { car: string; deltaPct: number }[]
+  /** Time trial runs in `car` since this time count as practice for his team. */
+  since: string
 }
 
 export interface CareersInfo {

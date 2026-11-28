@@ -1,6 +1,12 @@
 import { formatLapTime } from '@gp/shared'
 import { teamColorByName } from '@gp/ui'
-import type { CareersInfo, Program, SessionDetail, SessionListItem } from '../../ipc.ts'
+import type {
+  CareersInfo,
+  MyTeamPracticeInfo,
+  Program,
+  SessionDetail,
+  SessionListItem,
+} from '../../ipc.ts'
 import { $, esc, mark, setHtml } from '../dom.ts'
 import { get, gp, watch } from '../store.ts'
 
@@ -177,8 +183,13 @@ function careerGroups(list: SessionListItem[]): Group[] {
   })
 }
 
-function ttGroups(list: SessionListItem[]): Group[] {
+/** "+0.24%" / "-0.10%": his My Team car against a Time Trial car. */
+const pct = (d: number) => `${d >= 0 ? '+' : '-'}${Math.abs(d).toFixed(2)}%`
+
+function ttGroups(list: SessionListItem[], practice: MyTeamPracticeInfo | null): Group[] {
   const cars = new Map<string, SessionListItem[]>()
+  // The car to practise in for his team goes first, even before he has driven it.
+  if (practice) cars.set(practice.car, [])
   for (const s of list) {
     const car = s.car ?? s.team ?? 'Unknown car'
     if (!cars.has(car)) cars.set(car, [])
@@ -187,18 +198,26 @@ function ttGroups(list: SessionListItem[]): Group[] {
   return [...cars].map(([car, ss]) => {
     const tracks = new Set(ss.map((s) => s.trackId)).size
     const laps = ss.reduce((a, s) => a + s.lapsDone, 0)
+    const forTeam = practice?.car === car ? practice : null
     return {
-      label: car,
+      label: forTeam ? `${car} · ${forTeam.name} practice` : car,
       items: [
         {
           sel: { kind: 'car', car },
-          title: 'Car profile',
-          meta: `${plural(tracks, 'track')} · ${plural(laps, 'lap')}`,
+          title: forTeam ? `Practise for ${forTeam.name} here` : 'Car profile',
+          meta: forTeam
+            ? `Closest car to ${forTeam.name} · ${pct(forTeam.deltaPct)}`
+            : `${plural(tracks, 'track')} · ${plural(laps, 'lap')}`,
           end: '',
           team: teamColorByName(car),
           status: 'finished',
         },
-        ...ss.map((s) => ({ ...sessionItem(s), title: s.track })),
+        ...ss.map((s) => {
+          const it = { ...sessionItem(s), title: s.track }
+          if (forTeam && s.startedAt >= forTeam.since && s.status !== 'restarted')
+            it.meta = `${forTeam.name} practice · ${it.meta}`
+          return it
+        }),
       ],
     }
   })
@@ -533,6 +552,7 @@ export function debriefPage(root: HTMLElement): () => void {
   let detailKey = ''
   let menuOpen = false
   let careers: CareersInfo | null = null
+  let practice: MyTeamPracticeInfo | null = null
   let alive = true
 
   const current = () => lists[program] ?? null
@@ -546,7 +566,7 @@ export function debriefPage(root: HTMLElement): () => void {
     return program === 'career'
       ? careerGroups(l)
       : program === 'time_trial'
-        ? ttGroups(l)
+        ? ttGroups(l, practice)
         : simGroups(l, simGP)
   }
 
@@ -598,6 +618,7 @@ export function debriefPage(root: HTMLElement): () => void {
   const load = async (p: Program) => {
     try {
       lists[p] = await gp().sessions({ program: p, limit: 300 })
+      if (p === 'time_trial') practice = await gp().myTeamPractice()
       error = null
     } catch (e) {
       error = e instanceof Error ? e.message : String(e)
@@ -841,6 +862,16 @@ ${raceText ? `<section class="gp-panel gp-enter" style="--i: 2">${gpHead('GP aft
 </div></div>`
   }
 
+  const practicePanel = (p: MyTeamPracticeInfo) => {
+    const d = p.deltaPct
+    const way =
+      Math.abs(d) < 0.05
+        ? `matches ${esc(p.name)} on pace`
+        : `${esc(p.name)} is ${Math.abs(d).toFixed(2)}% ${d > 0 ? 'slower' : 'quicker'} than this car, about ${((Math.abs(d) / 100) * 80).toFixed(2)}s over an 80-second lap`
+    const alts = p.alternatives.map((a) => `${esc(a.car)} ${pct(a.deltaPct)}`).join(', ')
+    return `<section class="gp-panel gp-enter" style="--i: 0"><div class="panel-head"><span class="gp-label">Practice for ${esc(p.name)}</span></div><p>The game can't put your ${esc(p.name)} car in Time Trial, so drive this one: it's the closest real car. ${way}, from ${plural(p.sessions, 'career session')} (${p.confidence} confidence).${alts ? ` Next closest: ${alts}.` : ''} Ask GP for your target in it at any track.</p></section>`
+  }
+
   const renderCar = async (car: string, banner: string, force: boolean) => {
     const ss = (current() ?? []).filter((s) => (s.car ?? s.team ?? 'Unknown car') === car)
     const key = `c:${car}:${ss.length}`
@@ -869,7 +900,7 @@ ${raceText ? `<section class="gp-panel gp-enter" style="--i: 2">${gpHead('GP aft
     detail.innerHTML = `${banner}<div class="page gp-page">
 <div class="chips"><span class="gp-chip"><span class="gp-team-tick" style="--gp-team: ${teamColorByName(car)}"></span>Time trial</span></div>
 <div class="page-head"><div><h1 class="title">${esc(car)}</h1><p class="sub">Car profile · every time trial run in this car</p></div></div>
-<div class="stack">${hero([
+<div class="stack">${practice?.car === car ? practicePanel(practice) : ''}${hero([
       { label: 'Tracks', big: String(tracks.size), cap: '' },
       { label: 'Laps', val: String(laps), cap: `${valid} valid` },
       { label: 'Restarts', val: String(restarts), cap: 'never counted' },

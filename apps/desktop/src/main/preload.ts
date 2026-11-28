@@ -37,6 +37,7 @@ const bridge: GpBridge = {
   clearSecrets: () => ipcRenderer.invoke(IPC.secretsClear),
   status: () => ipcRenderer.invoke(IPC.status),
   careers: () => ipcRenderer.invoke(IPC.careers),
+  myTeamPractice: () => ipcRenderer.invoke(IPC.myTeamPractice),
   assignSeason: (seasonLink, to) => ipcRenderer.invoke(IPC.careerAssign, seasonLink, to),
   renameCareer: (id, name) => ipcRenderer.invoke(IPC.careerRename, id, name),
   sessions: (filter) => ipcRenderer.invoke(IPC.sessions, filter),

@@ -24,6 +24,7 @@ import {
   listCareers,
   listSessions,
   mergeCareers,
+  myTeamPracticeCard,
   pruneRecordings,
   recentSessionsView,
   renameCareer,
@@ -579,6 +580,14 @@ app.whenReady().then(async () => {
     }
   }
   ipcMain.handle(IPC.careers, () => careersInfo())
+  ipcMain.handle(IPC.myTeamPractice, () => {
+    try {
+      return myTeamPracticeCard(history)
+    } catch (e) {
+      console.error('[myteam] practice card failed', e)
+      return null
+    }
+  })
   ipcMain.handle(IPC.careerMerge, (_e, fromId: string, intoId: string) =>
     careerChange(() => mergeCareers(history, fromId, intoId)),
   )
