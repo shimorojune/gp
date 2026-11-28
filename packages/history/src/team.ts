@@ -1,4 +1,8 @@
 import type { HistoryDb } from './db.ts'
+import { isMyTeamName } from './myteam.ts'
+
+/** One name for a My Team car however it was stored ('team 104', 'unknown', 'My Team'). */
+const norm = (team: string | null) => (team && isMyTeamName(team) ? 'My Team' : team)
 
 export interface TeamPace {
   team: string
@@ -48,7 +52,8 @@ export function expectedRange(rank: number, teams: number): string {
  * laps of every car in each recorded session (practice, quali and race), plus the
  * constructors' points from recorded races.
  */
-export function seasonTeamPace(db: HistoryDb, seasonLink: number, myTeam: string | null) {
+export function seasonTeamPace(db: HistoryDb, seasonLink: number, team: string | null) {
+  const myTeam = norm(team)
   const sessions = db.db
     .prepare(
       `SELECT s.id, s.session_type FROM sessions s
@@ -62,7 +67,9 @@ export function seasonTeamPace(db: HistoryDb, seasonLink: number, myTeam: string
     const cars = db.db
       .prepare('SELECT team, best_lap_ms FROM classification WHERE session_id = ?')
       .all(s.id) as { team: string; best_lap_ms: number | null }[]
-    const ranked = rankTeams(cars.map((c) => ({ team: c.team, bestLapMs: c.best_lap_ms ?? 0 })))
+    const ranked = rankTeams(
+      cars.map((c) => ({ team: norm(c.team) ?? '', bestLapMs: c.best_lap_ms ?? 0 })),
+    )
     teamsSeen = Math.max(teamsSeen, ranked.length)
     for (const r of ranked) {
       const a = agg.get(r.team) ?? { ranks: [], gaps: [] }
@@ -83,6 +90,15 @@ export function seasonTeamPace(db: HistoryDb, seasonLink: number, myTeam: string
        GROUP BY c.team ORDER BY points DESC`,
     )
     .all(seasonLink) as { team: string; points: number }[]
+  // Old results stored the My Team cars as 'unknown'; fold them into one entry.
+  const folded = new Map<string, number>()
+  for (const c of constructors)
+    folded.set(norm(c.team)!, (folded.get(norm(c.team)!) ?? 0) + c.points)
+  constructors.splice(
+    0,
+    constructors.length,
+    ...[...folded].map(([t, points]) => ({ team: t, points })).sort((a, b) => b.points - a.points),
+  )
   const myConstructors = myTeam ? constructors.findIndex((c) => c.team === myTeam) : -1
   return {
     sessionsMeasured: sessions.length,

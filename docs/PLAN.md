@@ -635,6 +635,17 @@ Other components get added only when a screen needs them. Rules: `docs/DESIGN.md
 `pnpm --filter @gp/ui styleguide`.
 Next step (separate): move the dashboard, overlay and Notes tab onto it, then Garage/Review modes.
 
+### My Team practice in Time Trial — **built 2026-11-28**
+- A game mod is not feasible: Time Trial cars are fixed ERP assets and the My Team car's pace
+  lives in the career save's R&D state. No community tool adds a car to the Time Trial list.
+- Instead GP picks the real 2023 car closest to the My Team car (`myTeamPace` in
+  `packages/history/src/myteam.ts`). It compares the AI teammate in the My Team car with each
+  team's AI cars over the last 8 career quali/race sessions, and leaves the player's laps out.
+- `get_myteam_practice` tool, a Time Trial context brief and persona guidance. On the debrief
+  Time trial tab, the closest car comes first with a practice panel, and runs in it are tagged.
+- Team id 104 is now stored as "My Team" (older results said "unknown"), so the career pace
+  ranking finds his team.
+
 ### Later / maybe
 
 - Other games (F1 24/25). The parser layer is per-format, so it's mostly a new decoder.

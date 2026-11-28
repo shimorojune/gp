@@ -307,7 +307,10 @@ class SessionAccum {
           .map((fc, i) => ({
             position: fc.position,
             name: this.participants[i]?.name ?? `Car ${i}`,
-            team: TEAMS[this.participants[i]?.teamId ?? 255] ?? 'unknown',
+            team: (() => {
+              const id = this.participants[i]?.teamId ?? 255
+              return TEAMS[id] ?? `team ${id}`
+            })(),
             isPlayer: i === this.playerIdx,
             grid: fc.gridPosition,
             points: fc.points,

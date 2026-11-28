@@ -196,7 +196,7 @@ export const EVENT_CODES = {
 
 export type EventCode = (typeof EVENT_CODES)[keyof typeof EVENT_CODES]
 
-/** F1 23 team ids (2023 grid). Others (F2, custom, My Team) fall back to "team N". */
+/** F1 23 team ids: the 2023 grid and the My Team car. Others (F2, classics) fall back to "team N". */
 export const TEAMS: Record<number, string> = {
   0: 'Mercedes',
   1: 'Ferrari',
@@ -208,6 +208,8 @@ export const TEAMS: Record<number, string> = {
   7: 'Haas',
   8: 'McLaren',
   9: 'Alfa Romeo',
+  /** "F1 Custom Team" in the F1 23 UDP spec: the player's My Team car and his teammate's. */
+  104: 'My Team',
 }
 
 /** PENA event penaltyType (F1 23 spec). */
