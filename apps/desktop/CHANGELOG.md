@@ -1,5 +1,11 @@
 # GP changelog
 
+## [0.7.0](https://github.com/shimorojune/gp/compare/v0.6.0...v0.7.0) (2026-12-12)
+
+### Features
+
+* **engineer:** gap, DRS and battery calls on the straights ([ad5b64a](https://github.com/shimorojune/gp/commit/ad5b64aec6d0d085f9d2977be5dcb0ce41c9079a))
+
 ## [0.6.0](https://github.com/shimorojune/gp/compare/v0.5.0...v0.6.0) (2026-11-28)
 
 ### Features
