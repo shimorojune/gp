@@ -39,6 +39,11 @@ function car(over: Partial<CarSnapshot>): CarSnapshot {
     tyreActual: 'C3',
     tyreAgeLaps: 4,
     stints: [],
+    drsOpen: false,
+    drsAllowed: false,
+    drsInM: 0,
+    ersPercent: 0,
+    ersMode: 0,
     ...over,
   }
 }

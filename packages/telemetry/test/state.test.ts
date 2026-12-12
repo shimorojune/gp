@@ -107,6 +107,30 @@ describe('RaceState', () => {
     expect(state.snapshot().cars[0]?.bestLapMs).toBe(0)
   })
 
+  it("reads every car's DRS and battery for the race calls", () => {
+    const state = new RaceState({ now: () => 0 })
+    const lap = buildPacket(PacketId.LapData)
+    writeLap(lap, 0, { lapNum: 3, position: 2 })
+    writeLap(lap, 1, { lapNum: 3, position: 3 })
+    state.ingest(parsed(lap))
+    // CarStatus: 55 bytes a car. drsAllowed @22, drsActivationDistance @23, ersStore @37, mode @41.
+    const st = buildPacket(PacketId.CarStatus)
+    const o = HEADER_SIZE + 55
+    st.writeUInt8(1, o + 22)
+    st.writeUInt16LE(180, o + 23)
+    st.writeFloatLE(1_000_000, o + 37)
+    st.writeUInt8(3, o + 41)
+    state.ingest(parsed(st))
+    // CarTelemetry: 60 bytes a car, drs @18.
+    const tel = buildPacket(PacketId.CarTelemetry)
+    tel.writeUInt8(1, HEADER_SIZE + 60 + 18)
+    state.ingest(parsed(tel))
+    const car = state.snapshot().cars.find((c) => c.carIdx === 1)
+    expect(car).toMatchObject({ drsAllowed: true, drsInM: 180, drsOpen: true, ersMode: 3 })
+    expect(car?.ersPercent).toBeCloseTo(25)
+    expect(state.snapshot().cars.find((c) => c.carIdx === 0)?.drsOpen).toBe(false)
+  })
+
   it('goes live, then paused when only events arrive, then no-data', () => {
     let clock = 0
     const state = new RaceState({ now: () => clock })

@@ -5,7 +5,14 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { parseArgs } from 'node:util'
-import { EngineerSession, LapCoach, NotesStore, attachHistory, attachRadio } from '@gp/engineer'
+import {
+  EngineerSession,
+  LapCoach,
+  NotesStore,
+  RaceCalls,
+  attachHistory,
+  attachRadio,
+} from '@gp/engineer'
 import {
   HistoryDb,
   SessionCollector,
@@ -62,7 +69,8 @@ const USAGE = `gp <command> [options]
   gate-test <file.gprec>
           How often GP would be allowed to talk (on a straight) over a recording.
   coach-test <file.gprec> [--db ~/Documents/GP/gp.db]
-          The "where you're losing time" calls GP would make over a recording, and where.
+          The "where you're losing time" calls and the gap/DRS/battery race calls GP would
+          make over a recording, and where.
           With --db, laps before his first clean one compare against his stored best.
   ptt-test [--raw]
           Hold the push-to-talk button (L3 by default, GP_PTT_BUTTON=l3|r3|mute), talk, release: prints what was heard and how
@@ -583,11 +591,31 @@ async function coachTest(): Promise<void> {
     log: (l) => console.log(l),
     now: () => clock,
   })
-  state.on('sessionStarted', () => coach.reset())
+  // The straight-only race calls (gaps, DRS, battery) replay alongside.
+  const race = new RaceCalls({
+    state,
+    refTrace: () => live.liveBest()?.trace ?? null,
+    canTalk: () => true,
+    say: (text) => {
+      const me = state.snapshot().cars.find((c) => c.isPlayer)
+      console.log(`  RACE lap ${me?.currentLap} at ${Math.round(me?.lapDistanceM ?? 0)} m: ${text}`)
+    },
+    log: (l) => console.log(l),
+    now: () => clock,
+  })
+  state.on('sessionStarted', () => {
+    coach.reset()
+    race.reset()
+  })
+  state.on('event', (e) => {
+    if (e.details.code === 'DRSE') race.drsEvent(true)
+    if (e.details.code === 'DRSD') race.drsEvent(false)
+  })
   state.on('lapCompleted', (l) => {
     if (!l.isPlayer) return
     console.log(`lap ${l.lapNumber} ${formatLapTime(l.lapTimeMs)}${l.valid ? '' : ' (invalid)'}`)
     coach.lapDone(l.lapNumber)
+    race.lapDone(l.lapNumber)
   })
   let lastTick = 0
   for await (const pkt of readRecording(resolve(cwd, path))) {
@@ -599,6 +627,7 @@ async function coachTest(): Promise<void> {
     if (clock - lastTick >= 100) {
       lastTick = clock
       coach.tick()
+      race.tick()
     }
   }
 }

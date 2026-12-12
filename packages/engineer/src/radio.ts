@@ -297,6 +297,11 @@ export function attachRadio(state: RaceState, engineer: EngineerSession, opts: R
         `Ahead: ${t.chase.driver} ${t.chase.gap}${t.chase.gapChangePerLap ? ` (${t.chase.gapChangePerLap}/lap)` : ''}${t.chase.lapsToCatchAtCurrentRate ? `, on him in ~${t.chase.lapsToCatchAtCurrentRate} laps` : ''}.`,
       )
     if (t.defend) out.push(`Behind: ${t.defend.driver} ${t.defend.gap}.`)
+    // Gap trends, DRS and battery go out on their own on the straights.
+    if ((t.chase || t.defend) && (opts.prefs?.().raceCalls ?? true))
+      out.push(
+        '(Gap, DRS and battery calls go out automatically on the straights: no gap call from you unless it changes the plan.)',
+      )
     const plan = opts.pitPlan
     if (plan?.lap && plan.lap > done) {
       const n = plan.lap - done

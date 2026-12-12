@@ -25,6 +25,8 @@ export interface RadioPrefs {
   callLostPlaces: boolean
   /** On a straight, where the last lap lost time and the fix (races and practice). */
   timeLossCalls: boolean
+  /** On a straight in races: gap trends ahead and behind, DRS for the car behind, battery use. */
+  raceCalls: boolean
 }
 
 export const DEFAULT_RADIO_PREFS: RadioPrefs = {
@@ -33,6 +35,7 @@ export const DEFAULT_RADIO_PREFS: RadioPrefs = {
   encouragement: true,
   callLostPlaces: true,
   timeLossCalls: true,
+  raceCalls: true,
 }
 
 /** The prompt section for the driver's radio settings; empty when they're all default. */

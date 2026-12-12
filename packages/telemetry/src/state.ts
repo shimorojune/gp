@@ -83,6 +83,19 @@ export interface CarSnapshot {
   tyreAgeLaps: number | null
   /** From session history: tyre stints so far (visual compound names, with end laps). */
   stints: { compound: string; endLap: number | null }[]
+  /** DRS flap open right now (car telemetry). */
+  drsOpen: boolean
+  /** The game lets this car open DRS here (car status). */
+  drsAllowed: boolean
+  /** Metres until this car's DRS becomes available; 0 = none coming (car status). */
+  drsInM: number
+  /**
+   * ERS store, 0-100. Zeroed for online players with private telemetry, so 0 can mean
+   * "unknown" there; AI cars always report it.
+   */
+  ersPercent: number
+  /** 0 none, 1 medium, 2 hotlap, 3 overtake. */
+  ersMode: number
 }
 
 export interface PlayerSnapshot {
@@ -134,6 +147,8 @@ export interface SessionSnapshot {
   track: string
   trackId: number
   trackLengthM: number
+  /** The game manages ERS for him (assist on): battery advice is pointless. */
+  ersAssist: boolean
   sessionType: string
   totalLaps: number
   timeLeftSec: number
@@ -474,6 +489,7 @@ export class RaceState extends TypedEmitter<RaceStateEvents> {
       track: TRACKS[s.trackId] ?? `Track #${s.trackId}`,
       trackId: s.trackId,
       trackLengthM: s.trackLength,
+      ersAssist: s.ersAssist === 1,
       sessionType: SESSION_TYPES[s.sessionType] ?? `#${s.sessionType}`,
       totalLaps: s.totalLaps,
       timeLeftSec: s.sessionTimeLeft,
@@ -563,6 +579,7 @@ export class RaceState extends TypedEmitter<RaceStateEvents> {
       const st = this.status?.[i]
       const who = this.names[i]
       const h = this.history.get(i)
+      const t = this.telemetry?.[i]
       out.push({
         carIdx: i,
         name: who?.name ?? `Car ${i}`,
@@ -597,6 +614,11 @@ export class RaceState extends TypedEmitter<RaceStateEvents> {
               endLap: s.endLap === 255 ? null : s.endLap,
             }))
           : [],
+        drsOpen: t ? t.drs === 1 : false,
+        drsAllowed: st ? st.drsAllowed === 1 : false,
+        drsInM: st ? st.drsActivationDistance : 0,
+        ersPercent: st ? (st.ersStoreEnergy / 4_000_000) * 100 : 0,
+        ersMode: st ? st.ersDeployMode : 0,
       })
     }
     return out.sort((a, b) => a.position - b.position)
