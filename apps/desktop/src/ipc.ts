@@ -319,6 +319,8 @@ export interface RadioPrefsInfo {
   callLostPlaces: boolean
   /** On a straight, where the last lap lost time and the fix. */
   timeLossCalls: boolean
+  /** On a straight in races: gaps that matter, DRS for the car behind, battery advice. */
+  raceCalls: boolean
 }
 
 export interface AppSettings {

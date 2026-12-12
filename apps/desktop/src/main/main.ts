@@ -10,6 +10,7 @@ import {
   PitPlan,
   attachHistory,
   attachLapCoach,
+  attachRaceCalls,
   attachRadio,
   debriefSession,
   radioPrefsText,
@@ -287,6 +288,22 @@ attachLapCoach({
   canTalk: () => voice.idle(),
   say: (text) => {
     toChat({ type: 'radio', text, model: 'coach' })
+    voice.radioCall(text)
+    console.log(`[radio] ${text}`)
+  },
+  addContext: (t) => engineer.addContext(t),
+  prefs: () => settings.get().radio,
+  log: (l) => console.log(l),
+})
+
+// Racecraft on the straights: gap trends ahead and behind, DRS for the car behind, battery.
+attachRaceCalls({
+  state,
+  refTrace: () => live.liveBest()?.trace ?? null,
+  locate: historyHooks.locate,
+  canTalk: () => voice.idle(),
+  say: (text) => {
+    toChat({ type: 'radio', text, model: 'race' })
     voice.radioCall(text)
     console.log(`[radio] ${text}`)
   },
