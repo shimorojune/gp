@@ -321,6 +321,8 @@ export interface RadioPrefsInfo {
   timeLossCalls: boolean
   /** On a straight in races: gaps that matter, DRS for the car behind, battery advice. */
   raceCalls: boolean
+  /** Targets: next car ahead in races; time to beat and a target lap in quali, practice, TT. */
+  targetCalls: boolean
 }
 
 export interface AppSettings {

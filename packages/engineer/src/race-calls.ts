@@ -2,6 +2,7 @@ import { type LapTrace, straightAheadS } from '@gp/history'
 import { type CarSnapshot, type RaceState, isDriving, sessionKind } from '@gp/telemetry'
 import { tenths } from './lap-coach.ts'
 import { DEFAULT_RADIO_PREFS, type RadioPrefs } from './persona.ts'
+import { Phrasebook, spokenLap } from './phrases.ts'
 
 /**
  * Racecraft on the radio, only on a straight: the gap to the car ahead and behind when the
@@ -20,6 +21,11 @@ import { DEFAULT_RADIO_PREFS, type RadioPrefs } from './persona.ts'
  *   for him" only comes once a zone has been seen.
  * - Battery: ours exactly (store %, deploy mode). The car ahead's store is real for AI cars;
  *   a car that never reports above 0 is treated as unknown.
+ *
+ * Target calls (setting radio.targetCalls) keep him working toward the next car the way a race
+ * engineer does: who is next up once a new car is ahead ("Next up, Norris, two point one"),
+ * and every few laps the gap with his last lap or our pace against his, plus a push line.
+ * Worded from a pool so the same line doesn't come twice in a row.
  */
 
 export interface RaceCallDeps {
@@ -35,6 +41,8 @@ export interface RaceCallDeps {
   prefs?: () => RadioPrefs
   log?: (line: string) => void
   now?: () => number
+  /** For the phrase picks and lap jitter (tests pass a fixed one). */
+  random?: () => number
 }
 
 export type RaceCallKind =
@@ -48,6 +56,9 @@ export type RaceCallKind =
   | 'pulling-away'
   | 'save-battery'
   | 'battery-low'
+  | 'next-up'
+  | 'target-ahead'
+  | 'target-behind'
 
 export interface RaceCall {
   kind: RaceCallKind
@@ -88,7 +99,26 @@ const REPEAT_LAPS: Record<RaceCallKind, number> = {
   'pulling-away': 3,
   'save-battery': 3,
   'battery-low': 4,
+  // Next up is limited per car (NEXT_UP_REPEAT_LAPS), not by kind: two passes in two laps
+  // both get one.
+  'next-up': 0,
+  'target-ahead': 2,
+  'target-behind': 3,
 }
+/** Laps between routine target calls, by chattiness (plus sometimes one more, so it's not a clock). */
+const TARGET_EVERY: Record<RadioPrefs['chattiness'], number> = { quiet: 5, normal: 3, chatty: 2 }
+/** A target further than this isn't one (lapped traffic, a different race). */
+const TARGET_AHEAD_MAX_MS = 20_000
+/** The car behind gets the routine call only when nobody's in reach ahead and he's this close. */
+const TARGET_BEHIND_MAX_MS = 3000
+/** Ahead further than this and the car behind is the story. */
+const AHEAD_OUT_OF_REACH_MS = 12_000
+/** A new car ahead counts once it has held this long (lap 1 swaps, a pass and re-pass). */
+const NEXT_UP_SETTLE_MS = 2500
+/** The same car isn't announced as "next up" again within this many laps. */
+const NEXT_UP_REPEAT_LAPS = 3
+/** Lap times this close are "same pace". */
+const SAME_PACE_MS = 100
 /** A trend call that hasn't found a straight this long after the lap is old news. */
 const STALE_MS = 45_000
 const DRS_GAP_MS = 1000
@@ -112,10 +142,20 @@ export class RaceCalls {
   private behindHadDrs = new Map<number, number>()
   /** Cars that have reported a battery above 0: their ERS figure is real. */
   private ersReal = new Set<number>()
+  /** Target calls: the car ahead as last seen, and our position once it had settled. */
+  private aheadWatch: { carIdx: number; since: number; settled: boolean } | null = null
+  private settledPos: number | null = null
+  /** Lap each car was last announced as next up (carIdx -> lap). */
+  private announced = new Map<number, number>()
+  /** Lap of the last target call of any kind, and laps until the next routine one. */
+  private lastTargetLap = 0
+  private targetEvery = 0
+  private readonly phrases: Phrasebook
   private readonly now: () => number
 
   constructor(private readonly d: RaceCallDeps) {
     this.now = d.now ?? Date.now
+    this.phrases = new Phrasebook(d.random)
   }
 
   private get prefs(): RadioPrefs {
@@ -135,6 +175,12 @@ export class RaceCalls {
     this.drsWas.clear()
     this.behindHadDrs.clear()
     this.ersReal.clear()
+    this.aheadWatch = null
+    this.settledPos = null
+    this.announced.clear()
+    this.lastTargetLap = 0
+    this.targetEvery = 0
+    this.phrases.reset()
   }
 
   /** The trend call waiting for a straight (tests and the log). */
@@ -164,16 +210,179 @@ export class RaceCalls {
     const b = this.sample('behind', behind, behind?.deltaToCarInFrontMs ?? 0, lapNumber, clean)
     // Lap 1 is a scramble; the gaps settle from lap 2.
     if (lapNumber < 2) return null
-    const call =
-      this.trendCall('behind', behind, b, lapNumber) ?? this.trendCall('ahead', ahead, a, lapNumber)
+    const trend = this.prefs.raceCalls
+      ? (this.trendCall('behind', behind, b, lapNumber) ??
+        this.trendCall('ahead', ahead, a, lapNumber))
+      : null
+    const call = trend ?? (clean ? this.targetCall(me, ahead, behind, lapNumber) : null)
     if (!call) return null
+    // A "next up" still waiting for its straight is fresher news than a lap summary.
+    if (this.pending?.kind === 'next-up' && this.now() - this.pending.at < STALE_MS) return null
+    // A trend call about the car ahead says what a target call would: it counts as one.
+    if (call.kind === 'catching' || call.kind === 'losing-ahead') this.lastTargetLap = lapNumber
     this.pending = { ...call, at: this.now() }
     this.d.log?.(`[race] lap ${lapNumber}: queued "${call.text}"`)
     return call
   }
 
   private on(s: ReturnType<RaceState['snapshot']>): boolean {
-    return this.prefs.raceCalls && isDriving(s) && sessionKind(s.session?.sessionType) === 'race'
+    return (
+      (this.prefs.raceCalls || this.prefs.targetCalls) &&
+      isDriving(s) &&
+      sessionKind(s.session?.sessionType) === 'race'
+    )
+  }
+
+  /**
+   * Every few laps: the car ahead as a target (gap, his last lap or our pace against his, a
+   * push), or the car behind when nobody ahead is in reach.
+   */
+  private targetCall(
+    me: CarSnapshot,
+    ahead: CarSnapshot | null,
+    behind: CarSnapshot | null,
+    lap: number,
+  ): RaceCall | null {
+    if (!this.prefs.targetCalls) return null
+    if (!this.targetEvery) this.targetEvery = this.cadence()
+    if (lap - this.lastTargetLap < this.targetEvery) return null
+    const gapAhead = ahead && !ahead.pitStatus ? me.deltaToCarInFrontMs : 0
+    const gapBehind = behind && !behind.pitStatus ? behind.deltaToCarInFrontMs : 0
+    let call: RaceCall | null = null
+    // The car behind is the story when he's close and nobody ahead is in reach.
+    if (
+      behind &&
+      gapBehind > 0 &&
+      gapBehind <= TARGET_BEHIND_MAX_MS &&
+      (!ahead || !gapAhead || gapAhead > AHEAD_OUT_OF_REACH_MS)
+    )
+      call = this.behindLine(me, behind, gapBehind)
+    // Under a second the straight-line attack call has it.
+    else if (ahead && gapAhead >= DRS_GAP_MS && gapAhead <= TARGET_AHEAD_MAX_MS)
+      call = this.aheadLine(me, ahead, gapAhead)
+    if (!call || !this.fresh(call.kind, lap)) return null
+    this.lastTargetLap = lap
+    this.targetEvery = this.cadence()
+    return call
+  }
+
+  private cadence(): number {
+    return TARGET_EVERY[this.prefs.chattiness] + (this.phrases.chance(0.35) ? 1 : 0)
+  }
+
+  /** Our last lap against his: + when we're quicker. Null when either lap is missing. */
+  private paceVs(me: CarSnapshot, other: CarSnapshot): number | null {
+    if (!(me.lastLapMs > 0) || !(other.lastLapMs > 0)) return null
+    return other.lastLapMs - me.lastLapMs
+  }
+
+  private aheadLine(me: CarSnapshot, ahead: CarSnapshot, gapMs: number): RaceCall | null {
+    const pace = this.paceVs(me, ahead)
+    const slots = {
+      name: ahead.name,
+      gap: secs(gapMs),
+      his: ahead.lastLapMs > 0 ? spokenLap(ahead.lastLapMs) : null,
+      delta: pace !== null && Math.abs(pace) >= SAME_PACE_MS ? tenths(Math.abs(pace)) : null,
+    }
+    // A good lap gets said, but only when it really was one: his best of the race.
+    const goodLap = this.prefs.encouragement && me.lastLapMs > 0 && me.lastLapMs === me.bestLapMs
+    let pool: readonly string[]
+    if (pace === null) pool = AHEAD_LINES.unknown
+    else if (pace >= SAME_PACE_MS) pool = goodLap ? AHEAD_LINES.goodLap : AHEAD_LINES.quicker
+    else if (pace <= -SAME_PACE_MS) pool = AHEAD_LINES.slower
+    else pool = AHEAD_LINES.level
+    const text = this.phrases.pick('target-ahead', pool, slots)
+    return text ? { kind: 'target-ahead', text } : null
+  }
+
+  private behindLine(me: CarSnapshot, behind: CarSnapshot, gapMs: number): RaceCall | null {
+    const pace = this.paceVs(me, behind)
+    const slots = {
+      name: behind.name,
+      gap: secs(gapMs),
+      his: behind.lastLapMs > 0 ? spokenLap(behind.lastLapMs) : null,
+      delta: pace !== null && Math.abs(pace) >= SAME_PACE_MS ? tenths(Math.abs(pace)) : null,
+    }
+    const pool =
+      pace === null
+        ? BEHIND_LINES.unknown
+        : pace >= SAME_PACE_MS
+          ? BEHIND_LINES.quicker
+          : pace <= -SAME_PACE_MS
+            ? BEHIND_LINES.slower
+            : BEHIND_LINES.level
+    const text = this.phrases.pick('target-behind', pool, slots)
+    return text ? { kind: 'target-behind', text } : null
+  }
+
+  /**
+   * Watches who is directly ahead. Once a new car has held there (we passed someone, or the
+   * car ahead pitted), "next up" goes in the queue. A car ahead because we lost a place is
+   * left to the engineer's position call.
+   */
+  private watchAhead(s: ReturnType<RaceState['snapshot']>, me: CarSnapshot): void {
+    if (!this.prefs.targetCalls) return
+    if (me.pitStatus || scOut(s.session?.safetyCar) || !me.position) {
+      this.aheadWatch = null
+      this.settledPos = null
+      return
+    }
+    const ahead = s.cars.find((c) => c.position === me.position - 1) ?? null
+    const idx = ahead?.carIdx ?? -1
+    const w = this.aheadWatch
+    if (!w || w.carIdx !== idx) {
+      // First look at the order: nothing has changed yet, just remember it.
+      this.aheadWatch = { carIdx: idx, since: this.now(), settled: !w }
+      if (!w) this.settledPos = me.position
+      return
+    }
+    if (w.settled || this.now() - w.since < NEXT_UP_SETTLE_MS) return
+    w.settled = true
+    const from = this.settledPos
+    this.settledPos = me.position
+    const lap = me.currentLap
+    if (from === null || me.position > from || lap < 2) return
+    const last = this.announced.get(idx)
+    if (last !== undefined && lap - last < NEXT_UP_REPEAT_LAPS) return
+    const call = this.nextUpLine(s, me, ahead, from > me.position)
+    if (!call) return
+    this.announced.set(idx, lap)
+    this.lastTargetLap = lap
+    this.pending = { ...call, at: this.now() }
+    this.d.log?.(`[race] lap ${lap}: queued "${call.text}"`)
+  }
+
+  private nextUpLine(
+    s: ReturnType<RaceState['snapshot']>,
+    me: CarSnapshot,
+    ahead: CarSnapshot | null,
+    gained: boolean,
+  ): RaceCall | null {
+    if (!ahead) {
+      // Into the lead: the target is the gap behind.
+      const behind = s.cars.find((c) => c.position === me.position + 1)
+      const gap = behind?.deltaToCarInFrontMs ?? 0
+      const text = this.phrases.pick('lead', LEAD_LINES, {
+        name: behind?.name,
+        gap: gap > 0 ? secs(gap) : null,
+      })
+      return text ? { kind: 'next-up', text } : null
+    }
+    const gap = me.deltaToCarInFrontMs
+    if (!(gap > 0) || gap > TARGET_AHEAD_MAX_MS) return null
+    const team = TEAM_SPOKEN[ahead.teamId]
+    const text = this.phrases.pick(
+      'next-up',
+      gained && this.prefs.encouragement ? [...NEXT_UP_LINES, ...NEXT_UP_GAINED] : NEXT_UP_LINES,
+      {
+        name: ahead.name,
+        gap: secs(gap),
+        // Teammates share a team name: say the name only.
+        team: ahead.teamId !== me.teamId ? team : null,
+        his: ahead.lastLapMs > 0 ? spokenLap(ahead.lastLapMs) : null,
+      },
+    )
+    return text ? { kind: 'next-up', text } : null
   }
 
   private sample(
@@ -271,10 +480,10 @@ export class RaceCalls {
     }
     if (!this.on(s)) return false
     const me = s.cars.find((c) => c.isPlayer)
+    if (me) this.watchAhead(s, me)
     if (!me || me.pitStatus || scOut(s.session?.safetyCar)) return false
     const i = this.d.state.playerInputs()
-    const straight =
-      !!i && i.throttle >= 0.9 && i.brake < 0.05 && Math.abs(i.steer) < 0.12 && i.speedKph > 100
+    const straight = !!i && isStraight(i)
     if (!straight) {
       this.straightSince = null
       this.offStraightSince ??= this.now()
@@ -286,7 +495,11 @@ export class RaceCalls {
     this.straightSince ??= this.now()
     if (this.now() - this.straightSince < 300 || this.spokeThisStraight) return false
     if (this.now() - this.lastSaidAt < SPACING_MS[this.prefs.chattiness]) return false
-    const call = this.live(s, me) ?? this.pending
+    // A new car ahead is the news of the moment; then what's happening on this straight.
+    const call =
+      (this.pending?.kind === 'next-up' ? this.pending : null) ??
+      (this.prefs.raceCalls ? this.live(s, me) : null) ??
+      this.pending
     if (!call) return false
     // Long enough to finish the line before the braking zone (without a reference lap: assume
     // a straight once he's well up to speed).
@@ -419,6 +632,91 @@ export class RaceCalls {
 }
 
 const scOut = (sc: string | undefined) => !!sc && sc !== 'None'
+
+/** Flat out and pointing straight: the radio's "on a straight" test. */
+export function isStraight(i: {
+  throttle: number
+  brake: number
+  steer: number
+  speedKph: number
+}): boolean {
+  return i.throttle >= 0.9 && i.brake < 0.05 && Math.abs(i.steer) < 0.12 && i.speedKph > 100
+}
+
+/** Team names as said on the radio. Unknown teams (F2, My Team) get none. */
+const TEAM_SPOKEN: Record<number, string> = {
+  0: 'Mercedes',
+  1: 'Ferrari',
+  2: 'Red Bull',
+  3: 'Williams',
+  4: 'Aston',
+  5: 'Alpine',
+  6: 'AlphaTauri',
+  7: 'Haas',
+  8: 'McLaren',
+  9: 'Alfa',
+}
+
+/*
+ * The lines. Slots: {name} the other driver, {gap} spoken gap, {his} his last lap spoken,
+ * {delta} the lap time difference ("three tenths"), {team}. A template is only used when
+ * every slot it names is known. One fact and at most one instruction, ~8-12 words: GP's dry
+ * radio voice, no jokes that aren't his.
+ */
+const NEXT_UP_LINES = [
+  'Next up, {name}. {gap} ahead.',
+  'Next is {name}, the {team}. {gap}.',
+  '{name} next, {gap} up the road. Go get him.',
+  "Car ahead now {name}, {gap}. Let's go get him.",
+  '{name} is next, {gap}. He did {his}.',
+  'Next target {name}, {gap} ahead.',
+] as const
+/** Only after he made a place himself. */
+const NEXT_UP_GAINED = [
+  'Good move. Next up {name}, {gap}.',
+  'Well done. {name} next, {gap} ahead.',
+] as const
+const LEAD_LINES = [
+  "You're leading. {name} {gap} behind.",
+  "That's the lead. {name}, {gap} behind. Head down.",
+  'P1. Gap to {name} {gap}. Keep it clean.',
+] as const
+const AHEAD_LINES = {
+  quicker: [
+    "{name}, {gap} ahead. You're {delta} a lap quicker.",
+    "{gap} to {name}. He did {his}. Let's go get him.",
+    '{name} {gap} ahead, {delta} slower than you. Keep pushing.',
+    'Gap to {name} {gap}. You have the pace, go get him.',
+  ],
+  goodLap: [
+    "Good lap. {gap} to {name}, you're {delta} quicker.",
+    'Best lap of your race. {name} {gap} ahead.',
+    "That's the pace. {name}, {gap}. Go get him.",
+  ],
+  level: [
+    '{name}, {gap} ahead. Same pace, find a tenth.',
+    "{gap} to {name}. He did {his}, you're matching him.",
+    'Target {name}, {gap}. Lap times level. Keep chipping away.',
+  ],
+  slower: [
+    '{name} {gap} ahead, {delta} a lap quicker. Stay with him.',
+    '{gap} to {name}. He did {his}. Clean laps, stay in touch.',
+    "{name}, {gap}. He's {delta} quicker. Keep it tidy.",
+  ],
+  unknown: ['{name}, {gap} ahead. Keep pushing.', "Gap to {name} {gap}. Let's go get him."],
+} as const
+const BEHIND_LINES = {
+  quicker: [
+    "{name} {gap} behind. You're {delta} a lap quicker.",
+    'Gap behind {gap}, {name}. You have the pace.',
+  ],
+  level: ['{name} {gap} behind, same pace. Keep it clean.', 'Gap behind {gap}. {name} did {his}.'],
+  slower: [
+    '{name} {gap} behind, {delta} quicker. Hit your marks.',
+    'Gap behind {gap}. {name} did {his}. Tidy laps.',
+  ],
+  unknown: ['{name} {gap} behind. Keep it clean.'],
+} as const
 
 const words = (t: string) => t.split(/\s+/).filter(Boolean).length
 
