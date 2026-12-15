@@ -1,5 +1,11 @@
 # GP changelog
 
+## [0.8.0](https://github.com/shimorojune/gp/compare/v0.7.0...v0.8.0) (2026-12-15)
+
+### Features
+
+* **engineer:** target coaching calls in races and before push laps ([6849be7](https://github.com/shimorojune/gp/commit/6849be7cdba83f75aedef78bd78c1427f69829ec))
+
 ## [0.7.0](https://github.com/shimorojune/gp/compare/v0.6.0...v0.7.0) (2026-12-12)
 
 ### Features
