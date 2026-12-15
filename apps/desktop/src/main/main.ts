@@ -10,6 +10,7 @@ import {
   PitPlan,
   attachHistory,
   attachLapCoach,
+  attachLapTargets,
   attachRaceCalls,
   attachRadio,
   debriefSession,
@@ -304,6 +305,30 @@ attachRaceCalls({
   canTalk: () => voice.idle(),
   say: (text) => {
     toChat({ type: 'radio', text, model: 'race' })
+    voice.radioCall(text)
+    console.log(`[radio] ${text}`)
+  },
+  addContext: (t) => engineer.addContext(t),
+  prefs: () => settings.get().radio,
+  log: (l) => console.log(l),
+})
+
+// Quali, practice and time trial: the time to beat and a target before each push lap.
+attachLapTargets({
+  state,
+  refTrace: () => live.liveBest()?.trace ?? null,
+  storedBest: (trackId) => {
+    const car = live.liveCar()
+    if (!car) return null
+    try {
+      return pbTrace(history, trackId, car)
+    } catch {
+      return null
+    }
+  },
+  canTalk: () => voice.idle(),
+  say: (text) => {
+    toChat({ type: 'radio', text, model: 'target' })
     voice.radioCall(text)
     console.log(`[radio] ${text}`)
   },

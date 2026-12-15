@@ -32,6 +32,7 @@ export function cleanSettings(raw: unknown, base: AppSettings = DEFAULT_SETTINGS
       callLostPlaces: bool(radio.callLostPlaces, base.radio.callLostPlaces),
       timeLossCalls: bool(radio.timeLossCalls, base.radio.timeLossCalls),
       raceCalls: bool(radio.raceCalls, base.radio.raceCalls),
+      targetCalls: bool(radio.targetCalls, base.radio.targetCalls),
     },
     keepRecordings: keep === 0 || keep === 2 || keep === 5 ? keep : base.keepRecordings,
   }

@@ -181,8 +181,9 @@ export function attachRadio(state: RaceState, engineer: EngineerSession, opts: R
       .join(', ')
     opts.onPositionChange?.(from, pos)
     const quietLoss = lost && opts.prefs?.().callLostPlaces === false
+    const nextUpAuto = !lost && (opts.prefs?.().targetCalls ?? true)
     push(
-      `Position change: P${from} to P${pos} (${lost ? 'lost' : 'gained'} ${n}${between ? `, ${lost ? 'passed by' : 'passed'} ${between}` : ''}). Car ahead now ${ahead ?? 'none, leading'}, behind ${behind ?? 'none'}. Earlier plans about the old order no longer apply.${quietLoss ? ' He turned lost-place calls off: no call about this loss.' : ''}`,
+      `Position change: P${from} to P${pos} (${lost ? 'lost' : 'gained'} ${n}${between ? `, ${lost ? 'passed by' : 'passed'} ${between}` : ''}). Car ahead now ${ahead ?? 'none, leading'}, behind ${behind ?? 'none'}. Earlier plans about the old order no longer apply.${quietLoss ? ' He turned lost-place calls off: no call about this loss.' : ''}${nextUpAuto ? ' A "next up" call with the new car ahead and the gap goes out on the next straight by itself: don\'t name the next car or the gap.' : ''}`,
       // A muted loss still updates the order, but waits for the next routine check.
       quietLoss ? 'other' : 'position',
     )
@@ -281,7 +282,11 @@ export function attachRadio(state: RaceState, engineer: EngineerSession, opts: R
     const note = opts.lapNote?.(l)
     const snap = state.snapshot()
     const race = sessionKind(snap.session?.sessionType) === 'race'
-    const extra = race ? raceLapNotes(snap, l.lapNumber) : ''
+    const extra = race
+      ? raceLapNotes(snap, l.lapNumber)
+      : (opts.prefs?.().targetCalls ?? true)
+        ? ' (The time to beat and his target for the next lap go out by themselves before it: no target or fastest-time call from you.)'
+        : ''
     // Rounded to the tenth here: given milliseconds, the model reads them all out.
     push(
       `Lap ${l.lapNumber} done: ${formatLapTime(Math.round(l.lapTimeMs / 100) * 100).replace(/(\.\d)00$/, '$1')}${l.valid ? '' : ' (invalid)'}, P${l.position}${race ? '' : ' on the timesheet'}.${note ? ` ${note}` : ''}${extra}`,
@@ -297,10 +302,11 @@ export function attachRadio(state: RaceState, engineer: EngineerSession, opts: R
         `Ahead: ${t.chase.driver} ${t.chase.gap}${t.chase.gapChangePerLap ? ` (${t.chase.gapChangePerLap}/lap)` : ''}${t.chase.lapsToCatchAtCurrentRate ? `, on him in ~${t.chase.lapsToCatchAtCurrentRate} laps` : ''}.`,
       )
     if (t.defend) out.push(`Behind: ${t.defend.driver} ${t.defend.gap}.`)
-    // Gap trends, DRS and battery go out on their own on the straights.
-    if ((t.chase || t.defend) && (opts.prefs?.().raceCalls ?? true))
+    // Gap trends, DRS, battery and the target car go out on their own on the straights.
+    const p = opts.prefs?.()
+    if ((t.chase || t.defend) && ((p?.raceCalls ?? true) || (p?.targetCalls ?? true)))
       out.push(
-        '(Gap, DRS and battery calls go out automatically on the straights: no gap call from you unless it changes the plan.)',
+        '(Gap, target-car, DRS and battery calls go out automatically on the straights: no gap call from you unless it changes the plan.)',
       )
     const plan = opts.pitPlan
     if (plan?.lap && plan.lap > done) {

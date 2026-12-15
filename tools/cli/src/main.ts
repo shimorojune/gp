@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util'
 import {
   EngineerSession,
   LapCoach,
+  LapTargets,
   NotesStore,
   RaceCalls,
   attachHistory,
@@ -603,9 +604,28 @@ async function coachTest(): Promise<void> {
     log: (l) => console.log(l),
     now: () => clock,
   })
+  // And the time-to-beat brief before push laps (quali, practice, time trial).
+  const targets = new LapTargets({
+    state,
+    refTrace: () => live.liveBest()?.trace ?? null,
+    storedBest: (trackId) => {
+      const car = live.liveCar()
+      return db && car ? pbTrace(db, trackId, car) : null
+    },
+    canTalk: () => true,
+    say: (text) => {
+      const me = state.snapshot().cars.find((c) => c.isPlayer)
+      console.log(
+        `  TARGET lap ${me?.currentLap} at ${Math.round(me?.lapDistanceM ?? 0)} m: ${text}`,
+      )
+    },
+    log: (l) => console.log(l),
+    now: () => clock,
+  })
   state.on('sessionStarted', () => {
     coach.reset()
     race.reset()
+    targets.reset()
   })
   state.on('event', (e) => {
     if (e.details.code === 'DRSE') race.drsEvent(true)
@@ -628,6 +648,7 @@ async function coachTest(): Promise<void> {
       lastTick = clock
       coach.tick()
       race.tick()
+      targets.tick()
     }
   }
 }

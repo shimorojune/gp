@@ -34,6 +34,9 @@ interface Car {
   ersPercent: number
   ersMode: number
   isPlayer: boolean
+  teamId: number
+  lastLapMs: number
+  bestLapMs: number
 }
 
 const car = (over: Partial<Car>): Car => ({
@@ -52,6 +55,9 @@ const car = (over: Partial<Car>): Car => ({
   ersPercent: 50,
   ersMode: 1,
   isPlayer: false,
+  teamId: 255,
+  lastLapMs: 0,
+  bestLapMs: 0,
   ...over,
 })
 
@@ -82,7 +88,7 @@ class FakeState extends TypedEmitter<Record<string, unknown>> {
   }
 }
 
-function setup(prefs: Partial<RadioPrefs> = {}) {
+function setup(prefs: Partial<RadioPrefs> = {}, rand: () => number = () => 0) {
   const state = new FakeState()
   let t = 0
   const said: string[] = []
@@ -94,8 +100,10 @@ function setup(prefs: Partial<RadioPrefs> = {}) {
     canTalk: () => true,
     say: (s) => said.push(s),
     addContext: (c) => context.push(c),
-    prefs: () => ({ ...DEFAULT_RADIO_PREFS, ...prefs }),
+    // Target calls have their own tests below; off here so they don't mix in.
+    prefs: () => ({ ...DEFAULT_RADIO_PREFS, targetCalls: false, ...prefs }),
     now: () => t,
+    random: () => rand(),
   })
   /** Cross the line: lap `n` done with these gaps (ms). */
   const lap = (n: number, gapAhead: number, gapBehind: number) => {
@@ -321,5 +329,129 @@ describe('RaceCalls DRS and battery', () => {
     r.state.behind.drsInM = 150
     // 60 m before the corner at 1000 m: under a second of straight left.
     expect(r.drive(940)).toEqual([])
+  })
+})
+
+describe('RaceCalls target calls', () => {
+  /** Target calls on, the rest off, so only these come out. */
+  const targets = (rand: () => number = () => 0) =>
+    setup({ raceCalls: false, targetCalls: true }, rand)
+
+  it('every few laps: the car ahead, the gap and our pace against his', () => {
+    const r = targets()
+    r.state.me.lastLapMs = 92_000
+    r.state.me.bestLapMs = 91_800
+    r.state.ahead.lastLapMs = 92_400
+    expect(r.lap(2, 4000, 6000)).toBeNull()
+    expect(r.lap(3, 3800, 6000)).toBeNull()
+    // Lap 4 is the first: three laps on normal, plus the odd extra one (always, with random 0).
+    const call = r.lap(4, 3600, 6000)
+    expect(call?.kind).toBe('target-ahead')
+    expect(call?.text).toBe("Leclerc, three point six ahead. You're four tenths a lap quicker.")
+    expect(r.drive(200)).toEqual([call!.text])
+    // Not again for a few laps.
+    for (let n = 5; n <= 7; n++) expect(r.lap(n, 3600 - (n - 4) * 300, 6000)).toBeNull()
+    // And worded differently next time.
+    const again = r.lap(8, 2400, 6000)
+    expect(again?.kind).toBe('target-ahead')
+    expect(again?.text).not.toBe(call?.text)
+    expect(again?.text).toContain('Leclerc')
+  })
+
+  it('says a good lap only when it was his best of the race', () => {
+    const r = targets()
+    r.state.me.lastLapMs = 91_800
+    r.state.me.bestLapMs = 91_800
+    r.state.ahead.lastLapMs = 92_400
+    r.lap(2, 4000, 6000)
+    r.lap(3, 4000, 6000)
+    expect(r.lap(4, 3600, 6000)?.text).toBe(
+      "Good lap. Three point six to Leclerc, you're six tenths quicker.",
+    )
+  })
+
+  it('is honest when the car ahead is quicker', () => {
+    const r = targets()
+    r.state.me.lastLapMs = 92_500
+    r.state.me.bestLapMs = 92_000
+    r.state.ahead.lastLapMs = 92_100
+    r.lap(2, 4000, 6000)
+    r.lap(3, 4200, 6000)
+    expect(r.lap(4, 4400, 6000)?.text).toBe(
+      'Leclerc four point four ahead, four tenths a lap quicker. Stay with him.',
+    )
+  })
+
+  it('leaves the car ahead inside a second to the attack call', () => {
+    const r = targets()
+    r.lap(2, 900, 6000)
+    r.lap(3, 900, 6000)
+    expect(r.lap(4, 800, 6000)).toBeNull()
+  })
+
+  it('talks about the car behind when nobody ahead is in reach', () => {
+    const r = targets()
+    r.state.me.lastLapMs = 92_000
+    r.state.behind.lastLapMs = 92_050
+    r.lap(2, 15_000, 2500)
+    r.lap(3, 15_000, 2450)
+    expect(r.lap(4, 15_000, 2400)?.text).toBe(
+      'Norris two point four behind, same pace. Keep it clean.',
+    )
+  })
+
+  it('fewer on quiet: five laps apart (here six, with the extra lap)', () => {
+    const r = setup({ raceCalls: false, targetCalls: true, chattiness: 'quiet' })
+    for (let n = 2; n <= 5; n++) expect(r.lap(n, 4000, 6000)).toBeNull()
+    expect(r.lap(6, 4000, 6000)?.kind).toBe('target-ahead')
+  })
+
+  it('announces the next car once we pass someone, after it settles', () => {
+    const r = targets()
+    r.drive(200, 500) // sees the order: Leclerc ahead
+    // We pass Leclerc: P2 now, Verstappen ahead, Leclerc behind.
+    r.state.me.position = 2
+    r.state.ahead = car({
+      carIdx: 7,
+      name: 'Verstappen',
+      position: 1,
+      teamId: 2,
+      lastLapMs: 91_500,
+    })
+    r.state.behind = car({ carIdx: 1, name: 'Leclerc', position: 3, deltaToCarInFrontMs: 400 })
+    r.state.me.deltaToCarInFrontMs = 4200
+    // Not before it has held.
+    expect(r.drive(200, 2000)).toEqual([])
+    const said = r.drive(200, 1000)
+    expect(said).toEqual(['Next up, Verstappen. Four point two ahead.'])
+    // Not the same car twice in a row.
+    r.corner(20_000)
+    expect(r.drive(200, 1000)).toEqual([])
+  })
+
+  it('says nothing "next up" when we lost the place', () => {
+    const r = targets()
+    r.drive(200, 500)
+    r.state.me.position = 4
+    r.state.ahead = car({ carIdx: 2, name: 'Norris', position: 3 })
+    r.state.behind = car({ carIdx: 9, name: 'Gasly', position: 5, deltaToCarInFrontMs: 3000 })
+    r.state.me.deltaToCarInFrontMs = 300
+    expect(r.drive(200, 4000)).toEqual([])
+  })
+
+  it('into the lead: the gap behind', () => {
+    const r = targets()
+    r.drive(200, 500)
+    r.state.me.position = 1
+    r.state.ahead = car({ carIdx: 1, name: 'Leclerc', position: 2, deltaToCarInFrontMs: 800 })
+    r.state.behind = car({ carIdx: 2, name: 'Norris', position: 3, deltaToCarInFrontMs: 3000 })
+    // The fake puts "ahead" first: here he is the car behind.
+    r.state.ahead.position = 2
+    expect(r.drive(200, 3500)).toEqual(["You're leading. Leclerc point eight behind."])
+  })
+
+  it('off with the setting', () => {
+    const r = setup({ raceCalls: false, targetCalls: false })
+    for (let n = 2; n <= 8; n++) expect(r.lap(n, 4000, 6000)).toBeNull()
   })
 })
